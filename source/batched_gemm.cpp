@@ -68,7 +68,90 @@ sycl::event submit_usm_kernel(const T *dataA, const T *dataB, T *dataC,
         });
   });
 }
+template <typename T>
+sycl::event batched_gemm_transposed_joint_16x16x8(
+    const T *dataA, const T *dataB, T *dataC,
+    const BatchedGemmSizes &sizes, sycl::queue Q) {
+  using namespace sycl::ext::oneapi::experimental;
+  using namespace sycl::ext::oneapi::experimental::matrix;
 
+  constexpr std::size_t tiled_vert = 16;
+  constexpr std::size_t tiled_horiz = 16;
+  constexpr std::size_t tiled_inner = 8;
+  constexpr std::size_t subgroup_size = 32;
+
+  if constexpr (!std::is_same_v<T, float>) {
+    throw std::invalid_argument(
+        "TF32 joint-matrix GEMM requires float tensors");
+  } else {
+    if (sizes.rowsC % tiled_vert != 0 || sizes.colsC % tiled_horiz != 0 ||
+        sizes.inner_size % tiled_inner != 0) {
+      throw std::invalid_argument(
+          "Joint-matrix GEMM dimensions must match 16x16x8 tiles");
+    }
+
+    const std::size_t matA_size =
+        sizes.stored_rowsA * sizes.stored_colsA;
+    const std::size_t matB_size =
+        sizes.stored_rowsB * sizes.stored_colsB;
+    const std::size_t matC_size = sizes.rowsC * sizes.colsC;
+    const std::size_t tile_rows = sizes.rowsC / tiled_vert;
+    const std::size_t tile_cols = sizes.colsC / tiled_horiz;
+    const std::size_t tile_count =
+        sizes.batch_count * tile_rows * tile_cols;
+
+    return Q.submit([&](sycl::handler &h) {
+      h.parallel_for(
+          sycl::nd_range<1>{{tile_count * subgroup_size},
+                            {subgroup_size}},
+          [=](sycl::nd_item<1> item)
+              [[sycl::reqd_sub_group_size(subgroup_size)]] {
+            sycl::sub_group sg = item.get_sub_group();
+
+            // Select one batch and one output tile for this subgroup.
+            const std::size_t tile_id = item.get_group(0);
+            const std::size_t tiles_per_batch = tile_rows * tile_cols;
+            const std::size_t batch = tile_id / tiles_per_batch;
+            const std::size_t tile = tile_id % tiles_per_batch;
+            const std::size_t row = (tile / tile_cols) * tiled_vert;
+            const std::size_t col = (tile % tile_cols) * tiled_horiz;
+
+            joint_matrix<sycl::sub_group, precision::tf32, use::a,
+                         tiled_vert, tiled_inner, layout::row_major> a_tile;
+            joint_matrix<sycl::sub_group, precision::tf32, use::b,
+                         tiled_inner, tiled_horiz, layout::col_major> b_tile;
+            joint_matrix<sycl::sub_group, float, use::accumulator,
+                         tiled_vert, tiled_horiz> c_tile;
+
+            joint_matrix_fill(sg, c_tile, 0.0f);
+
+            const T *batchA = dataA + batch * matA_size;
+            const T *batchB = dataB + batch * matB_size;
+
+            // Accumulate the 16x16 result over all 8-wide K tiles.
+            for (std::size_t k = 0; k < sizes.inner_size; k += tiled_inner) {
+              auto a_ptr = sycl::address_space_cast<sycl::access::address_space::global_space,sycl::access::decorated::no>(batchA + row * sizes.stored_colsA + k);
+              auto b_ptr = sycl::address_space_cast<
+                  sycl::access::address_space::global_space,
+                  sycl::access::decorated::no>(
+                  batchB + col * sizes.stored_colsB + k);
+
+              joint_matrix_load(sg, a_tile, a_ptr, sizes.stored_colsA);
+              joint_matrix_load(sg, b_tile, b_ptr, sizes.stored_colsB);
+              joint_matrix_mad(sg, c_tile, a_tile, b_tile, c_tile);
+            }
+
+            // Store the completed output tile.
+            auto c_ptr = sycl::address_space_cast<
+                sycl::access::address_space::global_space,
+                sycl::access::decorated::no>(
+                dataC + batch * matC_size + row * sizes.colsC + col);
+            joint_matrix_store(sg, c_tile, c_ptr, sizes.colsC,
+                               layout::row_major);
+          });
+    });
+  }
+}
 template <typename T>
 sycl::event submit_usm_normal_transposed_tiled_kernel(
     const T *dataA, const T *dataB, T *dataC, const BatchedGemmSizes &sizes,
@@ -363,9 +446,9 @@ sycl::event submit_buffer_normal_tiled_kernel(sycl::buffer<T, 1> &buffA,
 }
 
 template <typename T>
-sycl::event submit_usm(const Tensor<T> &A, const Tensor<T> &B, Tensor<T> &C,
+sycl::event submit_batched_gemm(const Tensor<T> &A, const Tensor<T> &B, Tensor<T> &C,
                        const BatchedGemmSizes &sizes, bool transpose_A,
-                       bool transpose_B, sycl::queue Q) {
+                       bool transpose_B, bool use_joint, sycl::queue Q) {
   if (transpose_A) {
     if (transpose_B) {
       return submit_usm_kernel<T, true, true>(A.device_data(), B.device_data(),
@@ -374,7 +457,12 @@ sycl::event submit_usm(const Tensor<T> &A, const Tensor<T> &B, Tensor<T> &C,
     return submit_usm_kernel<T, true, false>(A.device_data(), B.device_data(),
                                              C.device_data(), sizes, Q);
   }
-  if (transpose_B) {
+  if (transpose_B && use_joint && sizes.rowsC % 16 == 0 &&
+      sizes.colsC % 16 == 0 && sizes.inner_size % 8 == 0) {
+    return batched_gemm_transposed_joint_16x16x8<T>(
+        A.device_data(), B.device_data(), C.device_data(), sizes, Q);
+  } else {
+    std::cout<<"using proper"<<std::endl;
     return submit_usm_normal_transposed_tiled_kernel<T>(
         A.device_data(), B.device_data(), C.device_data(), sizes, Q);
   }
@@ -416,6 +504,7 @@ Tensor<T> tensor_operations::gemm_batched_impl(const Tensor<T> &A,
                                                const Tensor<T> &B,
                                                sycl::queue Q, bool transpose_A,
                                                bool transpose_B,
+                                               bool use_joint,
                                                sycl::event *kernel_event) {
   if (A.getRank() < 2 || B.getRank() < 2) {
     throw std::invalid_argument(
@@ -476,8 +565,8 @@ Tensor<T> tensor_operations::gemm_batched_impl(const Tensor<T> &A,
       event.wait();
       return C;
     }
-
-    sycl::event event = submit_usm(A, B, C, sizes, transpose_A, transpose_B, Q);
+    //Defaul usage is Unified shared memory
+    sycl::event event = submit_batched_gemm(A, B, C, sizes, transpose_A, transpose_B,use_joint, Q);
     if (kernel_event != nullptr) {
       *kernel_event = event;
     }
@@ -504,13 +593,13 @@ Tensor<T> tensor_operations::gemm_batched_impl(const Tensor<T> &A,
 template Tensor<double>
 tensor_operations::gemm_batched_impl(const Tensor<double> &,
                                      const Tensor<double> &, sycl::queue, bool,
-                                     bool, sycl::event *);
+                                     bool, bool,sycl::event *);
 template Tensor<float>
 tensor_operations::gemm_batched_impl(const Tensor<float> &,
                                      const Tensor<float> &, sycl::queue, bool,
-                                     bool, sycl::event *);
+                                     bool, bool, sycl::event *);
 template Tensor<int> tensor_operations::gemm_batched_impl(const Tensor<int> &,
                                                           const Tensor<int> &,
                                                           sycl::queue, bool,
-                                                          bool, sycl::event *);
+                                                          bool, bool, sycl::event *);
 } // namespace flib

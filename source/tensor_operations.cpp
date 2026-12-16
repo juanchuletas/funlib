@@ -2,7 +2,6 @@
 #include <array>
 #include <funlib/Tensor/tensor_operations.hpp>
 #include <funlib/detail/tensor_traits.hpp>
-#include <funlib/sycl/sycl_handler.hpp>
 #include <sycl/ext/oneapi/matrix/matrix-unified.hpp>
 
 

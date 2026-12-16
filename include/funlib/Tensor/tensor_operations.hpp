@@ -1,6 +1,7 @@
 #if !defined(_TENSOR_OPERATIONS_HPP_)
 #define _TENSOR_OPERATIONS_HPP_
 #include <funlib/Tensor/tensor.hpp>
+#include <funlib/sycl/sycl_handler.hpp>
 #include <type_traits>
 
 namespace flib {
@@ -60,25 +61,23 @@ public:
   // using traits:
   template <typename Left, typename Right>
   static Tensor<typename detail::tensor_operand_traits<Left>::value_type>
-  gemm_batched(const Left &left, const Right &right, sycl::queue queue,
-               sycl::event *kernel_event = nullptr) {
+  gemm_batched(const Left &left, const Right &right, sycl::queue queue, sycl::event *kernel_event = nullptr) {
     using LeftTraits = detail::tensor_operand_traits<Left>;
     using RightTraits = detail::tensor_operand_traits<Right>;
     using T = typename LeftTraits::value_type;
 
-    static_assert(std::is_same_v<T, typename RightTraits::value_type>,
-                  "GEMM tensors must use the same data type");
-
+    static_assert(std::is_same_v<T, typename RightTraits::value_type>,"GEMM tensors must use the same data type");
+    bool use_joint = sycl_handler::using_joint_matrix;
     return gemm_batched_impl(
         LeftTraits::tensor(left), RightTraits::tensor(right), queue,
-        LeftTraits::transposed, RightTraits::transposed, kernel_event);
+        LeftTraits::transposed, RightTraits::transposed, use_joint,kernel_event);
   }
 
 private:
   template <typename T>
   static Tensor<T> gemm_batched_impl(const Tensor<T> &A, const Tensor<T> &B,
                                      sycl::queue queue, bool transpose_A,
-                                     bool transpose_B,
+                                     bool transpose_B,bool using_joint,
                                      sycl::event *kernel_event);
 };
 // class sycl_handler;
