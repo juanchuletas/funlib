@@ -457,12 +457,12 @@ sycl::event submit_batched_gemm(const Tensor<T> &A, const Tensor<T> &B, Tensor<T
     return submit_usm_kernel<T, true, false>(A.device_data(), B.device_data(),
                                              C.device_data(), sizes, Q);
   }
-  if (transpose_B && use_joint && sizes.rowsC % 16 == 0 &&
-      sizes.colsC % 16 == 0 && sizes.inner_size % 8 == 0) {
-    return batched_gemm_transposed_joint_16x16x8<T>(
-        A.device_data(), B.device_data(), C.device_data(), sizes, Q);
-  } else {
-    std::cout<<"using proper"<<std::endl;
+  if (transpose_B) {
+    if (use_joint && sizes.rowsC % 16 == 0 && sizes.colsC % 16 == 0 &&
+        sizes.inner_size % 8 == 0) {
+      return batched_gemm_transposed_joint_16x16x8<T>(
+          A.device_data(), B.device_data(), C.device_data(), sizes, Q);
+    }
     return submit_usm_normal_transposed_tiled_kernel<T>(
         A.device_data(), B.device_data(), C.device_data(), sizes, Q);
   }
