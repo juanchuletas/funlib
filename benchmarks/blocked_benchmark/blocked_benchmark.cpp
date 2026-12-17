@@ -135,11 +135,15 @@ void benchmarkShape(std::size_t M, std::size_t K, std::size_t N,
 
 int main() {
   flib::sycl_handler::register_queue("cuda", flib::device::GPU,
-                                     flib::vendor::NVIDIA, flib::backend::CUDA,
+                                     flib::vendor::INTEL, flib::backend::LEVEL_ZERO,
                                      true);
   sycl::queue m_queue = flib::sycl_handler::get_queue("cuda");
-  flib::sycl_handler::get_device_info("cuda");
+  flib::sycl_handler::get_device_info("cuda");  
 
+  sycl::device device = m_queue.get_device();
+  std::cout << "ESIMD: "
+          << (device.has(sycl::aspect::ext_intel_esimd) ? "yes" : "no")
+          << '\n';
   std::cout << std::fixed << std::setprecision(3);
   std::cout << "    M x    K x    N" << std::setw(18) << "Blocked total ms"
             << std::setw(18) << "Blocked kernel ms" << std::setw(18)

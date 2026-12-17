@@ -2,6 +2,8 @@ cmake_minimum_required(VERSION 3.10)
 set(CMAKE_CXX_COMPILER /home/juanchuletas/Documents/Development/sycl_workspace/llvm/build/bin/clang++)
 project(FunlibBenchmarks)
 
+add_subdirectory(benchmark_batched_joint_cuda)
+
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED YES)
 set(FUNLIB_SYCL_TARGETS spir64,nvptx64-nvidia-cuda)
